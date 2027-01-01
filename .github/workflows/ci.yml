@@ -27,24 +27,44 @@ jobs:
           bun build index.ts --target=node --outfile=/tmp/check.js
           echo "Build passed; artifact size: $(wc -c </tmp/check.js) bytes"
 
-      - name: Confirm required files are in the publish manifest
+      - name: Confirm package files and bundled skills are in the publish manifest
         run: |
           npm pack --dry-run --json > /tmp/pack.json
           node -e '
-            const { readFileSync } = require("node:fs");
+            const { existsSync, readFileSync, readdirSync } = require("node:fs");
             const [{ files }] = JSON.parse(readFileSync("/tmp/pack.json", "utf8"));
-            const included = new Set(files.map((file) => file.path));
-            const required = [
-              "index.ts",
-              "conditions.ts",
-              "skills/wait/SKILL.md",
-              "README.md",
-              "LICENSE",
-            ];
-            const missing = required.filter((file) => !included.has(file));
+            const packed = new Set(files.map((file) => file.path));
+            const pkg = JSON.parse(readFileSync("package.json", "utf8"));
+            const entries = Array.isArray(pkg.files) ? pkg.files : [];
+            const missing = [];
+            if (entries.length === 0) {
+              missing.push("package.json files is empty");
+            }
+            for (const raw of entries) {
+              const entry = raw.replace(/^\.\//, "").replace(/\/+$/, "");
+              const prefix = `${entry}/`;
+              const included = [...packed].some((file) => file === entry || file.startsWith(prefix));
+              if (!included) {
+                missing.push(`package.json files entry: ${raw}`);
+              }
+            }
+            const skills = [];
+            const walk = (dir) => {
+              for (const entry of readdirSync(dir, { withFileTypes: true })) {
+                const path = `${dir}/${entry.name}`;
+                if (entry.isDirectory()) walk(path);
+                else if (entry.name === "SKILL.md") skills.push(path);
+              }
+            };
+            if (existsSync("skills")) walk("skills");
+            for (const skill of skills) {
+              if (!packed.has(skill)) {
+                missing.push(`bundled skill: ${skill}`);
+              }
+            }
             if (missing.length > 0) {
-              console.error(`Missing required package files: ${missing.join(", ")}`);
+              console.error(`Missing required package files:\n${missing.join("\n")}`);
               process.exit(1);
             }
-            console.log(`Verified required package files: ${required.join(", ")}`);
+            console.log(`Verified ${entries.length} package.json files entries and ${skills.length} bundled skills in ${packed.size} packed files.`);
           '
